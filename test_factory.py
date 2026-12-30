@@ -6,8 +6,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
 import factory
 import sandbox
+from gateway import canonical
 
 
 class HarnessTests(unittest.TestCase):
@@ -49,6 +52,25 @@ class HarnessTests(unittest.TestCase):
         for event in tests:
             self.assertGreater(event["duration_ms"], 0)
             self.assertEqual(event["image_digest"], sandbox.IMAGE.split("@")[1])
+        identities = {e["name"]: e for e in events if e["event"] == "identity"}
+        self.assertEqual(len({e["public_key"] for e in identities.values()}), 2)
+        calls = [e for e in events if e["event"] == "gateway"]
+        self.assertEqual(
+            [e["tool"] for e in calls],
+            ["read_solution", "read_solution", "save_solution", "run_tests"],
+        )
+        for event in calls:
+            self.assertEqual(event["decision"], "allow")
+            identity = identities[event["agent"]]
+            self.assertEqual(identity["role"], event["role"])
+            key = Ed25519PublicKey.from_public_bytes(
+                bytes.fromhex(identity["public_key"])
+            )
+            payload = {
+                field: event[field]
+                for field in ("run", "agent", "tool", "args_hash", "nonce")
+            }
+            key.verify(bytes.fromhex(event["signature"]), canonical(payload))
         previous = "0" * 64
         for row in events:
             self.assertEqual(row["previous"], previous)
@@ -59,7 +81,7 @@ class HarnessTests(unittest.TestCase):
 
     @patch("sandbox.subprocess.run", side_effect=FileNotFoundError)
     def test_no_host_fallback(self, check):
-        with self.assertRaises(FileNotFoundError):
+        with self.assertRaisesRegex(RuntimeError, "execution failed"):
             factory.run(root=self.root)
         events = self.events()
         self.assertEqual(events[-1]["event"], "aborted")

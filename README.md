@@ -52,8 +52,8 @@ the API key and lack of an outbound IPv4 route.
 - The toy checks share a Python process with the candidate. A malicious
   candidate could fake success. Never use this result to authorize a merge.
 - JSONL records include role labels, timestamps, tool argument digests and a
-  SHA-256 chain. Local files can be rewritten. Authenticated identities, MCP
-  enforcement, signed context admission and release attestations are future work.
+  SHA-256 chain. Local files can be rewritten. Signed context admission and
+  release attestations are future work.
 
 ### Sandbox audit fields
 
@@ -68,3 +68,46 @@ fields in the hash chain for both coder attempts and the final factory check.
 | `passed` | True or false for a completed check, null if the runner raised an exception. |
 
 Containers are still removed automatically. Earlier logs retain their original schema.
+
+## Days 3–4 · Agent identities and MCP gateway
+
+Run the same quick start. Each run issues a fresh Ed25519 key pair per role.
+The host holds the private keys in memory and records the public identities
+and policy in `events.jsonl`. No key files or separate server setup are required.
+
+| Role | Candidate tools | Authenticated calls per run |
+| --- | --- | --- |
+| Planner | read_solution | 8 |
+| Coder | read_solution, save_solution, run_tests | 32 |
+
+The host signs the run ID, agent name, tool name, SHA-256 argument digest
+and a one-use nonce. An MCP client sends the signature and nonce in request
+metadata over an in-memory transport. Each role's server checks the signature,
+nonce, budget, scope and arguments before accessing the run's fixed
+`solution.py` or starting a disposable Docker container. Signed requests
+consume budget even on scope or argument denial. A gateway error aborts
+the run. A failing candidate returns Failed so the coder can retry.
+
+Inspect the `identity` and `gateway` events for public keys and decisions.
+Authenticated requests include the signature and nonce. The signed payload
+uses the log fields `run`, `agent`, `tool`, `args_hash` and `nonce`, serialized
+as compact sorted JSON. See `test_factory.py` for verification. The host
+performs the final check directly in a fresh container after the coder exits.
+
+### Trust boundary
+
+The orchestrator, signer and gateway share a trusted Python process.
+Signatures identify the host-assigned role for this run. A compromised host
+could replace both the log and its public keys. There is no external trust
+root or durable revocation service. Built-in Deep Agents planning and virtual
+filesystem operations stay local. The gateway covers the three candidate tools.
+
+Live inference uses a fixed `credential://openai` reference resolved when
+the host constructs the model client. It reads OPENAI_API_KEY from the
+environment or the repository's ignored .env file. Replay skips resolution.
+No credential lookup tool is exposed to agents. Keep secrets out of prompts
+and source files.
+
+Run `uv run --locked python -m unittest -v test_gateway` to exercise denials.
+The MCP SDK may warn about unlisted tools during these tests. The tests
+submit those requests deliberately to check server-side enforcement.

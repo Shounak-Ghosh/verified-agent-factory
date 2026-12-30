@@ -1,25 +1,25 @@
-"""Day 1–2 demo. Run with python factory.py or opt in with --model NAME."""
+"""Day 3–4 demo. Run with python factory.py or opt in with --model NAME."""
 
 import argparse
-from dataclasses import asdict
-import os
-import hashlib
 import json
+import os
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
 from uuid import uuid4
-from dotenv import load_dotenv
+
 from deepagents import create_deep_agent
 from deepagents.middleware.filesystem import FilesystemPermission
+from dotenv import dotenv_values
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
 
 import sandbox
+from gateway import agent_tools, digest
 
-load_dotenv()
-os.environ["OPENAI_API_KEY"] = os.getenv("OPENAI_API_KEY", "")
+MODEL_CREDENTIAL = "credential://openai"
 
 TASK = "Implement unique(values) for integer lists. Return first occurrences in order without modifying the input."
 STARTER = "def unique(values):\n    raise NotImplementedError\n"
@@ -27,10 +27,15 @@ PLAN = "Build a new list from ordered dictionary keys. Check empty, repeated and
 SOLUTION = "def unique(values):\n    return list(dict.fromkeys(values))\n"
 
 
-def digest(data):
-    return hashlib.sha256(
-        json.dumps(data, sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
+def resolve_credential(reference):
+    if reference != MODEL_CREDENTIAL:
+        raise ValueError("Unknown credential reference")
+    key = os.getenv("OPENAI_API_KEY") or dotenv_values(
+        Path(__file__).with_name(".env")
+    ).get("OPENAI_API_KEY")
+    if not key:
+        raise ValueError("Set OPENAI_API_KEY for live inference")
+    return key
 
 
 class Audit(BaseCallbackHandler):
@@ -47,7 +52,7 @@ class Audit(BaseCallbackHandler):
             row = dict(
                 time=datetime.now(timezone.utc).isoformat(),
                 run=self.directory.name,
-                role=self.role,
+                role=fields.pop("role", self.role),
                 event=event,
                 previous=self.previous,
                 **fields,
@@ -102,8 +107,6 @@ def run(model=None, root=Path("runs")):
 
     def save_solution(code: str) -> str:
         """Replace this run's solution.py with complete Python source."""
-        if len(code.encode()) > 16384:
-            return "Too large. Limit is 16 KiB."
         source.write_text(code)
         audit.record("saved", source_hash=digest(code))
         return "Saved."
@@ -124,13 +127,17 @@ def run(model=None, root=Path("runs")):
                 "tests", passed=passed, source_hash=digest(code), **asdict(execution)
             )
 
-    def invoke(role, prompt, tools, replies):
+    handlers = {
+        tool.__name__: tool for tool in (read_solution, save_solution, run_tests)
+    }
+
+    def invoke(role, prompt, replies):
         audit.role = role
         audit.record("agent_start")
         agent = create_deep_agent(
             model=model or Replay(messages=iter(replies)),
             name=role,
-            tools=tools,
+            tools=agent_tools(role, audit, handlers),
             permissions=[
                 FilesystemPermission(operations=["write"], paths=["/**"], mode="deny")
             ],
@@ -148,7 +155,6 @@ def run(model=None, root=Path("runs")):
         plan = invoke(
             "planner",
             TASK + " Return a plan and acceptance criteria only.",
-            [read_solution],
             [call("read_solution"), PLAN],
         )
         if not plan:
@@ -157,7 +163,6 @@ def run(model=None, root=Path("runs")):
         invoke(
             "coder",
             f"{TASK}\nPlan: {plan}\nUse save_solution, then run_tests. Fix failures.",
-            [read_solution, save_solution, run_tests],
             [
                 call("read_solution"),
                 call("save_solution", code=SOLUTION),
@@ -182,7 +187,12 @@ if __name__ == "__main__":
     if args.model:
         from langchain_openai import ChatOpenAI
 
-        model = ChatOpenAI(model=args.model, timeout=45, max_retries=1)
+        model = ChatOpenAI(
+            api_key=resolve_credential(MODEL_CREDENTIAL),
+            model=args.model,
+            timeout=45,
+            max_retries=1,
+        )
     success = run(model)
     print("PASS" if success else "FAIL")
     raise SystemExit(0 if success else 1)

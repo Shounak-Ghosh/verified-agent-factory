@@ -1,6 +1,7 @@
 """Day 1–2 demo. Run with python factory.py or opt in with --model NAME."""
 
 import argparse
+from dataclasses import asdict
 import os
 import hashlib
 import json
@@ -113,9 +114,15 @@ def run(model=None, root=Path("runs")):
 
     def verify():
         code = source.read_text()
-        passed = sandbox.check(code)
-        audit.record("tests", passed=passed, source_hash=digest(code))
-        return passed
+        execution = sandbox.Execution()
+        passed = None
+        try:
+            passed = sandbox.check(code, execution=execution)
+            return passed
+        finally:
+            audit.record(
+                "tests", passed=passed, source_hash=digest(code), **asdict(execution)
+            )
 
     def invoke(role, prompt, tools, replies):
         audit.role = role

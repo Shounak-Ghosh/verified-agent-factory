@@ -54,3 +54,17 @@ the API key and lack of an outbound IPv4 route.
 - JSONL records include role labels, timestamps, tool argument digests and a
   SHA-256 chain. Local files can be rewritten. Authenticated identities, MCP
   enforcement, signed context admission and release attestations are future work.
+
+### Sandbox audit fields
+
+Each `tests` event in `runs/<run-id>/events.jsonl` includes the following
+fields in the hash chain for both coder attempts and the final factory check.
+
+| Field | Meaning |
+| --- | --- |
+| `container_id` | Full ID from Docker's temporary `--cidfile`, or null if unavailable. |
+| `image_digest` | Pinned SHA-256 manifest digest requested by the runner. |
+| `duration_ms` | Host monotonic elapsed milliseconds for the Docker command, including startup and any timeout cleanup. |
+| `passed` | True or false for a completed check, null if the runner raised an exception. |
+
+Containers are still removed automatically. Earlier logs retain their original schema.

@@ -1,6 +1,10 @@
 """Run a single candidate without host mounts, network, or inherited credentials."""
 
 import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import monotonic_ns
 from uuid import uuid4
 
 IMAGE = "python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f"
@@ -33,12 +37,26 @@ for values, expected in %r:
 )
 
 
-def check(source: str) -> bool:
+@dataclass
+class Execution:
+    container_id: str | None = None
+    image_digest: str = IMAGE.split("@", 1)[1]
+    duration_ms: float | None = None
+
+
+def check(source: str, *, execution: Execution | None = None) -> bool:
+    with TemporaryDirectory() as directory:
+        return _run(source, execution or Execution(), Path(directory) / "cid")
+
+
+def _run(source: str, execution: Execution, cidfile: Path) -> bool:
     name = "vaf-" + uuid4().hex
     command = [
         "docker",
         "run",
         "--rm",
+        "--cidfile",
+        str(cidfile),
         "--pull=never",
         "--name",
         name,
@@ -58,6 +76,7 @@ def check(source: str) -> bool:
         "-c",
         RUNNER,
     ]
+    started = monotonic_ns()
     try:
         result = subprocess.run(
             command,
@@ -69,8 +88,15 @@ def check(source: str) -> bool:
     except subprocess.TimeoutExpired:
         subprocess.run(["docker", "rm", "-f", name], timeout=10, check=False)
         raise
+    finally:
+        execution.duration_ms = (monotonic_ns() - started) / 1_000_000
+        execution.container_id = None
+        if cidfile.exists():
+            execution.container_id = cidfile.read_text().strip() or None
     if result.returncode in (125, 126, 127):
         raise RuntimeError(
             "Docker could not run the sandbox. Check the daemon and image."
         )
+    if not execution.container_id:
+        raise RuntimeError("Docker did not provide a container ID")
     return result.returncode == 0

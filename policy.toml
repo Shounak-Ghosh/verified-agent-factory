@@ -1,0 +1,9 @@
+[planner]
+tools = ["read_solution"]
+paths = ["solution.py"]
+budget = 8
+
+[coder]
+tools = ["read_solution", "save_solution", "run_tests"]
+paths = ["solution.py"]
+budget = 32

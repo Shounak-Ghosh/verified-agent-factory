@@ -1,5 +1,6 @@
 """Run a single candidate without host mounts, network, or inherited credentials."""
 
+import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -76,17 +77,30 @@ def _run(source: str, execution: Execution, cidfile: Path) -> bool:
         "-c",
         RUNNER,
     ]
+    env = {
+        k: os.environ[k]
+        for k in (
+            "HOME",
+            "PATH",
+            "DOCKER_HOST",
+            "DOCKER_CONTEXT",
+            "DOCKER_CONFIG",
+            "XDG_RUNTIME_DIR",
+        )
+        if k in os.environ
+    }
     started = monotonic_ns()
     try:
         result = subprocess.run(
             command,
+            env=env,
             input=source.encode(),
             timeout=15,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
     except subprocess.TimeoutExpired:
-        subprocess.run(["docker", "rm", "-f", name], timeout=10, check=False)
+        subprocess.run(["docker", "rm", "-f", name], timeout=10, check=False, env=env)
         raise
     finally:
         execution.duration_ms = (monotonic_ns() - started) / 1_000_000

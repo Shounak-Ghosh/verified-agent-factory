@@ -16,6 +16,7 @@ If uv is installed in ~/.local/bin, include that directory on your PATH.
 
 ```sh
 uv sync --locked
+uv run --locked provision.py  # once per new checkout, before the first run
 docker pull "$(uv run --locked python -c 'from sandbox import IMAGE; print(IMAGE)')"
 uv run --locked factory.py
 ```
@@ -71,36 +72,63 @@ Containers are still removed automatically. Earlier logs retain their original s
 
 ## Days 3–4 · Agent identities and MCP gateway
 
-Run the same quick start. Each run issues a fresh Ed25519 key pair per role.
-The host holds the private keys in memory and records the public identities
-and policy in `events.jsonl`. No key files or separate server setup are required.
+Each agent phase starts its own Python MCP gateway process. The client
+uses local stdin/stdout pipes for the whole phase. No port is opened.
+The server owns the candidate tools and launches a disposable Docker
+container per test request. The factory performs its final check directly
+in a fresh container. Built-in Deep Agents virtual filesystem and planning
+operations stay local.
 
 | Role | Candidate tools | Authenticated calls per run |
 | --- | --- | --- |
 | Planner | read_solution | 8 |
 | Coder | read_solution, save_solution, run_tests | 32 |
 
-The host signs the run ID, agent name, tool name, SHA-256 argument digest
-and a one-use nonce. An MCP client sends the signature and nonce in request
-metadata over an in-memory transport. Each role's server checks the signature,
-nonce, budget, scope and arguments before accessing the run's fixed
-`solution.py` or starting a disposable Docker container. Signed requests
-consume budget even on scope or argument denial. A gateway error aborts
-the run. A failing candidate returns Failed so the coder can retry.
+### Enrollment and policy
 
-Inspect the `identity` and `gateway` events for public keys and decisions.
-Authenticated requests include the signature and nonce. The signed payload
-uses the log fields `run`, `agent`, `tool`, `args_hash` and `nonce`, serialized
-as compact sorted JSON. See `test_factory.py` for verification. The host
-performs the final check directly in a fresh container after the coder exits.
+On a fresh checkout run `uv run --locked provision.py` once. This separate
+setup command refuses to replace existing keys. The factory and server
+never auto-enroll a key. Keep the ignored `.vaf/` directory private.
+
+- The client loads a persistent Ed25519 signing key from `.vaf/signers/<role>`.
+  These raw, unencrypted 32-byte keys are owner-only (0600). The directory
+  mode is 0700. The client signs for the role on behalf of the LLM.
+- The server reads the independently provisioned `.vaf/public.json` registry
+  and [policy.toml](policy.toml) relative to its own file. To use an external
+  provisioning workflow, install matching raw private keys and a JSON object
+  mapping planner and coder to distinct 32-byte hex-encoded public keys.
+  Request metadata cannot register keys or set permissions.
+- Each process loads its policy at startup. Edit the role's tools and budget
+  before starting a new run. The only supported path is `solution.py`.
+  To rotate a key, stop active runs, replace the matching private and public
+  material together and start a fresh run. Existing processes retain their
+  loaded policy and key. There is no online revocation service.
+
+### Requests and audit records
+
+The gateway returns a fresh challenge at MCP initialization. The signer
+prefixes a random nonce with that challenge and signs the run ID, run-scoped
+agent name, tool, argument digest and nonce as compact sorted JSON.
+The gateway checks the session, signature, nonce reuse, budget, scope and
+arguments before dispatch. Authenticated denials consume budget. Failed
+candidate tests return Failed so the coder can retry. Gateway errors abort
+the run. A per-role marker prevents starting a second session in the same
+run directory. Start a new run after a crash.
+
+Both processes append to `events.jsonl` under a POSIX file lock. The
+`identity` events record gateway PIDs, public keys, challenges and policy.
+The `gateway` events record decisions. Check signatures against the enrolled
+keys using the log fields `run`, `agent`, `tool`, `args_hash` and `nonce`.
+See [test_factory.py](test_factory.py) for process and signature tests.
 
 ### Trust boundary
 
-The orchestrator, signer and gateway share a trusted Python process.
-Signatures identify the host-assigned role for this run. A compromised host
-could replace both the log and its public keys. There is no external trust
-root or durable revocation service. Built-in Deep Agents planning and virtual
-filesystem operations stay local. The gateway covers the three candidate tools.
+This setup targets macOS and Linux. Processes have separate memory but
+share an OS account. A compromised process running as that user can still
+access the signing files or change local code, enrollment, policy or logs.
+The orchestrator can sign for both roles. Independent administrative control
+would require a separately protected service account or machine and isolated
+signers. The audit chain has no external anchor.
 
 Live inference uses a fixed `credential://openai` reference resolved when
 the host constructs the model client. It reads OPENAI_API_KEY from the

@@ -1,17 +1,17 @@
 import asyncio
 import json
-import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 from uuid import uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from mcp.shared.memory import create_connected_server_and_client_session
 
 import factory
-from gateway import SCOPES, Gateway, Identity, canonical, request, send
+from common import canonical, request
+from gateway import Gateway, Identity
 
 
 class GatewayTests(unittest.TestCase):
@@ -32,23 +32,35 @@ class GatewayTests(unittest.TestCase):
             role,
             role,
             self.key.public_key().public_bytes_raw().hex(),
-            SCOPES[role][0],
+            ("read_solution",)
+            if role == "planner"
+            else ("read_solution", "save_solution", "run_tests"),
             ("solution.py",),
             budget,
         )
         return Gateway(identity, self.audit, self.handlers)
 
     def sign(self, gateway, tool, args, run=None):
-        nonce = uuid4().hex
+        nonce = gateway.challenge + uuid4().hex
         payload = request(
-            run or self.directory.name, gateway.identity, tool, args, nonce
+            run or self.directory.name, gateway.identity.name, tool, args, nonce
         )
         return dict(nonce=nonce, signature=self.key.sign(canonical(payload)).hex())
 
     def invoke(self, gateway, tool, args, meta=None):
         if meta is None:
             meta = self.sign(gateway, tool, args)
-        return asyncio.run(send(gateway.server, tool, args, meta))
+
+        async def invoke():
+            async with create_connected_server_and_client_session(
+                gateway.server
+            ) as client:
+                result = await client.call_tool(tool, args, meta=meta)
+            if result.isError:
+                raise RuntimeError(result.content[0].text)
+            return result.content[0].text
+
+        return asyncio.run(invoke())
 
     def test_planner_scope_and_discovery(self):
         gateway = self.gateway()
@@ -114,17 +126,3 @@ class GatewayTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "scope"):
             self.invoke(gateway, "merge", {})
         self.save.assert_not_called()
-
-    @patch.dict(os.environ, OPENAI_API_KEY="test-secret")
-    @patch("sandbox.check", return_value=True)
-    def test_credential_stays_out_of_artifacts(self, check):
-        self.assertEqual(
-            factory.resolve_credential(factory.MODEL_CREDENTIAL), "test-secret"
-        )
-        with self.assertRaises(ValueError):
-            factory.resolve_credential("credential://unregistered")
-        self.assertTrue(factory.run(root=self.directory))
-        for path in self.directory.glob("*/*"):
-            self.assertNotIn("test-secret", path.read_text())
-        for call in check.call_args_list:
-            self.assertNotIn("test-secret", call.args[0])

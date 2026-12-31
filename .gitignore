@@ -224,3 +224,6 @@ __marimo__/
 
 # Local factory runs
 /runs/
+
+# Local signing material and public enrollment
+/.vaf/

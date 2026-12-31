@@ -3,6 +3,7 @@ name = "verified-agent-factory"
 version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
+    "anyio>=4.8,<5",
     "cryptography>=45",
     "deepagents==0.7.58",
     "langchain-core>=1,<2",

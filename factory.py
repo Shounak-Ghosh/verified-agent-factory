@@ -1,4 +1,4 @@
-"""Day 3–4 demo. Run with python factory.py or opt in with --model NAME."""
+"""Day 5–6 demo. Run with python factory.py or opt in with --model NAME."""
 
 import argparse
 import os
@@ -12,12 +12,13 @@ from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
 
+import knowledge
+import scoring
 from client import agent_tools
-from common import AuditLog, digest, verify
+from common import AuditLog, digest
 
 MODEL_CREDENTIAL = "credential://openai"
 
-TASK = "Implement unique(values) for integer lists. Return first occurrences in order without modifying the input."
 STARTER = "def unique(values):\n    raise NotImplementedError\n"
 PLAN = "Build a new list from ordered dictionary keys. Check empty, repeated and negative values, order and input preservation."
 SOLUTION = "def unique(values):\n    return list(dict.fromkeys(values))\n"
@@ -67,7 +68,7 @@ def call(name, **args):
     )
 
 
-def run(model=None, root=Path("runs")):
+def run(model=None, root=Path("runs"), *, state=knowledge.STATE):
     directory = root / uuid4().hex
     directory.mkdir(parents=True)
     source = directory / "solution.py"
@@ -78,6 +79,7 @@ def run(model=None, root=Path("runs")):
 
     def invoke(role, prompt, replies):
         audit.role = role
+        prompt = knowledge.context(bundle, index, role, audit) + "\n" + prompt
         audit.record("agent_start")
         with agent_tools(role, directory) as tools:
             agent = create_deep_agent(
@@ -100,9 +102,11 @@ def run(model=None, root=Path("runs")):
         return result["messages"][-1].text.strip()
 
     try:
+        bundle = knowledge.load()
+        index = knowledge.collection(state)
         plan = invoke(
             "planner",
-            TASK + " Return a plan and acceptance criteria only.",
+            "Return a plan and acceptance criteria only.",
             [call("read_solution"), PLAN],
         )
         if not plan:
@@ -110,7 +114,7 @@ def run(model=None, root=Path("runs")):
         (directory / "plan.md").write_text(plan + "\n")
         invoke(
             "coder",
-            f"{TASK}\nPlan: {plan}\nUse save_solution, then run_tests. Fix failures.",
+            f"Plan: {plan}\nUse save_solution, then run_tests. Fix failures.",
             [
                 call("read_solution"),
                 call("save_solution", code=SOLUTION),
@@ -119,7 +123,8 @@ def run(model=None, root=Path("runs")):
             ],
         )
         audit.role = "factory"
-        passed = verify(source, audit)
+        knowledge.context(bundle, index, "benchmark", audit)
+        passed = scoring.evaluate(directory, state, bundle, audit)
         audit.record("finish", passed=passed)
         return passed
     except Exception as error:

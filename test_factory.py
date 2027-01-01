@@ -16,6 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 
 import client
 import factory
+import knowledge
 import provision
 import sandbox
 from common import canonical, request
@@ -26,6 +27,7 @@ class HarnessTests(unittest.TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name).resolve()
+        self.state = self.base / "okf"
         self.root = self.base / "runs"
         for filename in ("gateway.py", "common.py", "sandbox.py", "policy.toml"):
             shutil.copy(Path(__file__).with_name(filename), self.base)
@@ -44,7 +46,8 @@ class HarnessTests(unittest.TestCase):
 [ -z "$OPENAI_API_KEY" ] || exit 125
 if [ -f "$(dirname "$0")/first" ]; then
     id=b
-    status=1
+    status=0
+    python3 -c 'import json,sys; print(json.dumps([[[],case] for case in json.load(sys.stdin)["cases"]]))'
 else
     touch "$(dirname "$0")/first"
     id=a
@@ -62,12 +65,13 @@ exit "$status"
         return [json.loads(line) for line in path.read_text().splitlines()]
 
     def test_handoff_and_final_recheck(self):
+        knowledge.initialize(self.state)
         self.assertEqual(
             factory.resolve_credential(factory.MODEL_CREDENTIAL), "test-secret"
         )
         with self.assertRaises(ValueError):
             factory.resolve_credential("credential://unregistered")
-        self.assertFalse(factory.run(root=self.root))
+        self.assertFalse(factory.run(root=self.root, state=self.state))
         for path in self.root.glob("*/*"):
             self.assertNotIn("test-secret", path.read_text())
         events = self.events()
@@ -117,9 +121,10 @@ exit "$status"
         self.assertFalse(events[-1]["passed"])
 
     def test_no_host_fallback(self):
+        knowledge.initialize(self.state)
         (self.base / "docker").write_text("#!/bin/sh\nexit 125\n")
         with self.assertRaisesRegex(RuntimeError, "execution failed"):
-            factory.run(root=self.root)
+            factory.run(root=self.root, state=self.state)
         events = self.events()
         self.assertEqual(events[-1]["event"], "aborted")
         attempt = next(e for e in events if e["event"] == "tests")
@@ -179,11 +184,12 @@ exit "$status"
                 tools[0]()
 
     def test_provisioning_is_explicit(self):
+        knowledge.initialize(self.state)
         with self.assertRaises(FileExistsError):
             provision.provision(self.base / ".vaf")
         (self.base / ".vaf/signers/planner").unlink()
         with self.assertRaisesRegex(RuntimeError, "Missing signer"):
-            factory.run(root=self.root)
+            factory.run(root=self.root, state=self.state)
         self.assertFalse((self.base / ".vaf/signers/planner").exists())
 
 
